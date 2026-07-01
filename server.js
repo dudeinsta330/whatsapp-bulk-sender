@@ -13,8 +13,8 @@ const {
 const app = express();
 app.use(express.json());
 
-// ✅ Render Free Plan Compatible
-const SESSIONS_DIR = "/tmp/sessions";
+// ✅ Use environment variable for sessions
+const SESSIONS_DIR = process.env.SESSIONS_DIR || "./sessions";
 if (!fs.existsSync(SESSIONS_DIR)) {
     fs.mkdirSync(SESSIONS_DIR, { recursive: true });
 }
@@ -75,20 +75,18 @@ async function startWhatsApp(userId) {
     return sock;
 }
 
-// ✅ Force QR Generate
+// ✅ QR Generate
 app.get("/api/qr/:userId", async (req, res) => {
     const userId = req.params.userId;
     try {
         console.log(`📱 QR Request for User ${userId}`);
         
-        // ✅ Always start WhatsApp
         if (!connections[userId]) {
             await startWhatsApp(userId);
         }
         
-        // Wait for QR
         let attempts = 0;
-        while (attempts < 15) {
+        while (attempts < 20) {
             if (connections[userId] && connections[userId].qr) {
                 return res.json({ 
                     status: "qr", 
@@ -103,9 +101,10 @@ app.get("/api/qr/:userId", async (req, res) => {
             }
             await new Promise(resolve => setTimeout(resolve, 1000));
             attempts++;
+            console.log(`⏳ Waiting for QR... Attempt ${attempts}`);
         }
         
-        res.json({ status: "waiting", message: "Generating QR..." });
+        res.json({ status: "waiting", message: "QR generation in progress..." });
         
     } catch (error) {
         console.error("Error:", error);
