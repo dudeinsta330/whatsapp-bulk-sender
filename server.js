@@ -223,3 +223,24 @@ const PORT = process.env.PORT || 3001;
 app.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 Server running on port ${PORT}`);
 });
+
+
+
+
+// ✅ Add this after other endpoints
+app.get("/api/delete-session/:userId", async (req, res) => {
+    const userId = req.params.userId;
+    const sessionPath = path.join(SESSIONS_DIR, `user_${userId}`);
+    
+    try {
+        if (fs.existsSync(sessionPath)) {
+            fs.rmSync(sessionPath, { recursive: true, force: true });
+            delete connections[userId];
+            res.json({ success: true, message: `Session for user ${userId} deleted` });
+        } else {
+            res.json({ success: false, message: `Session for user ${userId} not found` });
+        }
+    } catch (error) {
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
