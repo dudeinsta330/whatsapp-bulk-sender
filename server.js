@@ -13,11 +13,12 @@ const {
 const app = express();
 app.use(express.json());
 
-// ✅ Render par /tmp folder use karo (writeable)
-const SESSIONS_DIR = process.env.RENDER ? "/tmp/sessions" : "./sessions";
+// ✅ Render Free Plan Compatible
+const SESSIONS_DIR = "/tmp/sessions";
 if (!fs.existsSync(SESSIONS_DIR)) {
     fs.mkdirSync(SESSIONS_DIR, { recursive: true });
 }
+console.log(`📁 Sessions directory: ${SESSIONS_DIR}`);
 
 const connections = {};
 
@@ -26,6 +27,8 @@ async function startWhatsApp(userId) {
     if (!fs.existsSync(sessionPath)) {
         fs.mkdirSync(sessionPath, { recursive: true });
     }
+
+    console.log(`📱 Starting WhatsApp for User ${userId}`);
 
     const { state, saveCreds } = await useMultiFileAuthState(sessionPath);
     
@@ -72,25 +75,40 @@ async function startWhatsApp(userId) {
     return sock;
 }
 
-// GET QR
+// ✅ Force QR Generate
 app.get("/api/qr/:userId", async (req, res) => {
     const userId = req.params.userId;
     try {
+        console.log(`📱 QR Request for User ${userId}`);
+        
+        // ✅ Always start WhatsApp
         if (!connections[userId]) {
             await startWhatsApp(userId);
-            await new Promise(resolve => setTimeout(resolve, 2000));
         }
         
-        if (connections[userId].connected) {
-            return res.json({ status: "connected", connected: true });
+        // Wait for QR
+        let attempts = 0;
+        while (attempts < 15) {
+            if (connections[userId] && connections[userId].qr) {
+                return res.json({ 
+                    status: "qr", 
+                    qr: connections[userId].qr 
+                });
+            }
+            if (connections[userId] && connections[userId].connected) {
+                return res.json({ 
+                    status: "connected", 
+                    connected: true 
+                });
+            }
+            await new Promise(resolve => setTimeout(resolve, 1000));
+            attempts++;
         }
         
-        if (connections[userId].qr) {
-            return res.json({ status: "qr", qr: connections[userId].qr });
-        }
+        res.json({ status: "waiting", message: "Generating QR..." });
         
-        res.json({ status: "waiting" });
     } catch (error) {
+        console.error("Error:", error);
         res.status(500).json({ status: "error", error: error.message });
     }
 });
@@ -99,10 +117,11 @@ app.get("/api/qr/:userId", async (req, res) => {
 app.get("/api/status/:userId", (req, res) => {
     const userId = req.params.userId;
     const conn = connections[userId];
+    const sessionPath = path.join(SESSIONS_DIR, `user_${userId}`);
     res.json({
         userId: userId,
         connected: conn ? conn.connected : false,
-        sessionExists: fs.existsSync(path.join(SESSIONS_DIR, `user_${userId}`))
+        sessionExists: fs.existsSync(sessionPath)
     });
 });
 
