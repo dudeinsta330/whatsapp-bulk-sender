@@ -13,7 +13,6 @@ const {
 const app = express();
 app.use(express.json());
 
-// ✅ Use environment variable for sessions
 const SESSIONS_DIR = process.env.SESSIONS_DIR || "./sessions";
 if (!fs.existsSync(SESSIONS_DIR)) {
     fs.mkdirSync(SESSIONS_DIR, { recursive: true });
@@ -75,39 +74,25 @@ async function startWhatsApp(userId) {
     return sock;
 }
 
-// ✅ QR Generate
+// ✅ GET QR
 app.get("/api/qr/:userId", async (req, res) => {
     const userId = req.params.userId;
     try {
-        console.log(`📱 QR Request for User ${userId}`);
-        
         if (!connections[userId]) {
             await startWhatsApp(userId);
+            await new Promise(resolve => setTimeout(resolve, 2000));
         }
         
-        let attempts = 0;
-        while (attempts < 20) {
-            if (connections[userId] && connections[userId].qr) {
-                return res.json({ 
-                    status: "qr", 
-                    qr: connections[userId].qr 
-                });
-            }
-            if (connections[userId] && connections[userId].connected) {
-                return res.json({ 
-                    status: "connected", 
-                    connected: true 
-                });
-            }
-            await new Promise(resolve => setTimeout(resolve, 1000));
-            attempts++;
-            console.log(`⏳ Waiting for QR... Attempt ${attempts}`);
+        if (connections[userId].connected) {
+            return res.json({ status: "connected", connected: true });
         }
         
-        res.json({ status: "waiting", message: "QR generation in progress..." });
+        if (connections[userId].qr) {
+            return res.json({ status: "qr", qr: connections[userId].qr });
+        }
         
+        res.json({ status: "waiting" });
     } catch (error) {
-        console.error("Error:", error);
         res.status(500).json({ status: "error", error: error.message });
     }
 });
@@ -124,7 +109,7 @@ app.get("/api/status/:userId", (req, res) => {
     });
 });
 
-// ✅ DELETE Session (Fix: Duplicate removed)
+// ✅ DELETE Session
 app.get("/api/delete-session/:userId", async (req, res) => {
     const userId = req.params.userId;
     const sessionPath = path.join(SESSIONS_DIR, `user_${userId}`);
@@ -142,13 +127,28 @@ app.get("/api/delete-session/:userId", async (req, res) => {
     }
 });
 
-// ✅ POST Send Bulk
+// ✅ POST Send Bulk - FINAL FIXED (All contacts get message)
 app.post("/api/send-bulk", async (req, res) => {
     try {
         const { userId, contacts, message, campaignId, delay = 3000 } = req.body;
 
-        if (!userId || !contacts || !Array.isArray(contacts) || contacts.length === 0 || !message) {
-            return res.status(400).json({ success: false, error: "Missing required fields" });
+        console.log("========== 📥 RECEIVED ==========");
+        console.log("User ID:", userId);
+        console.log("Total Contacts Received:", contacts ? contacts.length : 0);
+        console.log("Message:", message);
+        console.log("==================================");
+
+        // ✅ Validation
+        if (!userId) {
+            return res.status(400).json({ success: false, error: "Missing userId" });
+        }
+
+        if (!contacts || !Array.isArray(contacts) || contacts.length === 0) {
+            return res.status(400).json({ success: false, error: "No contacts provided" });
+        }
+
+        if (!message) {
+            return res.status(400).json({ success: false, error: "Missing message" });
         }
 
         if (!connections[userId] || !connections[userId].connected) {
@@ -158,6 +158,13 @@ app.post("/api/send-bulk", async (req, res) => {
             });
         }
 
+        // ✅ Show all contacts
+        console.log("📋 All Contacts:");
+        contacts.forEach((c, i) => {
+            console.log(`  ${i+1}. ID: ${c.id}, Phone: ${c.phone}`);
+        });
+
+        // ✅ Remove duplicates (same phone number)
         const uniqueContacts = [];
         const seenNumbers = new Set();
         for (const contact of contacts) {
@@ -172,17 +179,26 @@ app.post("/api/send-bulk", async (req, res) => {
             }
         }
 
+        console.log(`📊 Unique Contacts: ${uniqueContacts.length} (from ${contacts.length})`);
+
         const sock = connections[userId].sock;
         const results = [];
         let sent = 0, failed = 0;
 
+        // ✅ LOOP - Send to EACH contact
         for (let i = 0; i < uniqueContacts.length; i++) {
             const contact = uniqueContacts[i];
             let number = contact.phone;
+            
+            console.log(`\n📤 [${i+1}/${uniqueContacts.length}] Processing: ${number}`);
 
             try {
+                // ✅ Check if number exists on WhatsApp
+                console.log(`  🔍 Checking if ${number} is on WhatsApp...`);
                 const exists = await sock.onWhatsApp(number);
+                
                 if (!exists || exists.length === 0) {
+                    console.log(`  ❌ Number not on WhatsApp: ${number}`);
                     failed++;
                     results.push({ 
                         contact_id: contact.id, 
@@ -193,19 +209,32 @@ app.post("/api/send-bulk", async (req, res) => {
                     continue;
                 }
 
+                // ✅ Get JID
                 const jid = exists[0].jid;
-                await sock.sendMessage(jid, { text: message });
+                console.log(`  ✅ JID Found: ${jid}`);
+
+                // ✅ Send message
+                console.log(`  📤 Sending message to ${jid}...`);
+                const result = await sock.sendMessage(jid, { text: message });
+                console.log(`  ✅ Message sent! ID: ${result.key.id}`);
+                
                 sent++;
                 results.push({ 
                     contact_id: contact.id, 
                     phone: contact.original_phone || contact.phone,
-                    status: 'sent'
+                    status: 'sent',
+                    message_id: result.key.id
                 });
                 
+                // ✅ Delay between messages
                 if (i < uniqueContacts.length - 1) {
-                    await new Promise(resolve => setTimeout(resolve, 2000 + Math.random() * 1000));
+                    const waitTime = 2000 + Math.random() * 1000;
+                    console.log(`  ⏳ Waiting ${Math.round(waitTime/1000)}s before next...`);
+                    await new Promise(resolve => setTimeout(resolve, waitTime));
                 }
+                
             } catch (error) {
+                console.log(`  ❌ Error: ${error.message}`);
                 failed++;
                 results.push({ 
                     contact_id: contact.id, 
@@ -215,6 +244,10 @@ app.post("/api/send-bulk", async (req, res) => {
                 });
             }
         }
+
+        console.log("\n========== ✅ COMPLETE ==========");
+        console.log(`Total: ${uniqueContacts.length}, Sent: ${sent}, Failed: ${failed}`);
+        console.log("==================================\n");
 
         res.json({
             success: true,
@@ -226,7 +259,11 @@ app.post("/api/send-bulk", async (req, res) => {
         });
 
     } catch (error) {
-        res.status(500).json({ success: false, error: error.message });
+        console.error("❌ Error:", error);
+        res.status(500).json({ 
+            success: false, 
+            error: error.message 
+        });
     }
 });
 
